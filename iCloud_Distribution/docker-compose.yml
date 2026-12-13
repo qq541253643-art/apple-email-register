@@ -1,0 +1,14 @@
+services:
+  icloud_distribution:
+    build: .
+    container_name: icloud_distribution
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      # 可选: 静态访问口令 (自动化场景)。不设置则为管理员账号模式,
+      # 首次访问 Web UI 时创建用户名+密码 (推荐)
+      - HME_UI_TOKEN=${HME_UI_TOKEN:-}
+    volumes:
+      # accounts.json / shares.json / admin.json 持久化到宿主机 ./data
+      - ./data:/app/data
+    restart: unless-stopped
