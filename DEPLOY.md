@@ -133,7 +133,7 @@ Cookie 等同于账号访问权限，不要发给别人，也不要提交到 Git
 | 现象 | 处理 |
 | --- | --- |
 | permission denied ... docker.sock | 当前用户不在 docker 组，用 sudo docker ...，或把用户加入 docker 组后重新登录 |
-| 8081 被占用 | 运行容器时改成 -p 18081:8081，访问 localhost:18081 |
+| 8081 被占用 | 运行容器时改成 -p 127.0.0.1:18081:8081，访问 localhost:18081 |
 | IMAP 登录失败 | 确认用的是 App 专用密码，账号填的是 iCloud 邮箱，不是 Apple ID 登录名 |
 | 邮件页只有摘要 | 还没配置 App 专用密码，面板退回了 Web API |
 | 收不到验证码邮件 | 检查别名转发目标是否为 iCloud 邮箱，以及 Junk 文件夹 |
