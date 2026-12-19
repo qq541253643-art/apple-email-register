@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,24 +35,51 @@ import (
 )
 
 // AuthEndpoints iCloud 认证 API 端点
+//
+// 国区账号必须走 idmsa.apple.com.cn，国际区走 idmsa.apple.com。
+// 认证域名、Origin/Referer 与 Cookie 读取都按 c.Host 选择。
 const (
 	OAuthClientID = "d39ba9916b7251055b22c7f910e2ea796ee65e98b2ddecea8f5dde8d9d1a815d"
 
-	// authorize URL,redirect_uri 按账号区域选择 (国区 www.icloud.com.cn)
-	authStartFmt = "https://idmsa.apple.com/appleauth/auth/authorize/signin?frame_id=auth-%[1]s&language=en_US&skVersion=7&iframeId=auth-%[1]s&client_id=%[2]s&redirect_uri=%[3]s&response_type=code&response_mode=web_message&state=auth-%[1]s&authVersion=latest"
-
-	authFederate     = "https://idmsa.apple.com/appleauth/auth/federate?isRememberMeEnabled=true"
-	authInit         = "https://idmsa.apple.com/appleauth/auth/signin/init"
-	authComplete     = "https://idmsa.apple.com/appleauth/auth/signin/complete?isRememberMeEnabled=true"
-	submitSecurity   = "https://idmsa.apple.com/appleauth/auth/verify/%s/securitycode"
-	authVerifyDevice = "https://idmsa.apple.com/appleauth/auth/verify/trusteddevice"
-	authTrust        = "https://idmsa.apple.com/appleauth/auth/2sv/trust"
-	authInfo         = "https://idmsa.apple.com/appleauth/auth"
-	authVerifyPhone  = "https://idmsa.apple.com/appleauth/auth/verify/phone"
-	authPhoneCode    = "https://idmsa.apple.com/appleauth/auth/verify/phone/securitycode"
-	// accountLogin 端点不再硬编码: 国区账号必须走 setup.icloud.com.cn,
-	// 统一通过 c.SetupURL() 按 c.Host 选择域名。
+	authStartPathFmt     = "/authorize/signin?frame_id=auth-%[1]s&language=en_US&skVersion=7&iframeId=auth-%[1]s&client_id=%[2]s&redirect_uri=%[3]s&response_type=code&response_mode=web_message&state=auth-%[1]s&authVersion=latest"
+	authFederatePath     = "/federate?isRememberMeEnabled=true"
+	authInitPath         = "/signin/init"
+	authCompletePath     = "/signin/complete?isRememberMeEnabled=true"
+	authTrustPath        = "/2sv/trust"
+	authVerifyDevicePath = "/verify/trusteddevice"
+	authVerifyPhonePath  = "/verify/phone"
+	authPhoneCodePath    = "/verify/phone/securitycode"
 )
+
+func (c *Client) authBase() string {
+	if c.Host == "icloud.com.cn" {
+		return "https://idmsa.apple.com.cn/appleauth/auth"
+	}
+	return "https://idmsa.apple.com/appleauth/auth"
+}
+
+func (c *Client) authOrigin() string {
+	if c.Host == "icloud.com.cn" {
+		return "https://idmsa.apple.com.cn"
+	}
+	return "https://idmsa.apple.com"
+}
+
+// deriveSRPPassword 按 Apple signin/init 返回的 protocol 派生 SRP 密码密钥。
+// s2k 使用 SHA-256 原始摘要；s2k_fo 使用摘要的十六进制文本（64 字节）。
+func deriveSRPPassword(password string, salt []byte, iterations int, protocol string) ([]byte, error) {
+	passHash := sha256.Sum256([]byte(password))
+	var input []byte
+	switch strings.ToLower(protocol) {
+	case "", "s2k":
+		input = passHash[:]
+	case "s2k_fo":
+		input = []byte(hex.EncodeToString(passHash[:]))
+	default:
+		return nil, fmt.Errorf("不支持的 SRP 协议: %s", protocol)
+	}
+	return pbkdf2.Key(input, salt, iterations, 32, sha256.New), nil
+}
 
 // webUserAgent 与 X-Apple-I-FD-Client-Info 中的 U 保持一致的 UA。
 const webUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -113,9 +141,11 @@ func (c *Client) BeginLogin(username, password string) error {
 		return fmt.Errorf("decode salt: %w", err)
 	}
 
-	// 6. 生成密码密钥
-	passHash := sha256.Sum256([]byte(password))
-	passKey := pbkdf2.Key(passHash[:], saltDec, authInitResp.Iteration, 32, sha256.New)
+	// 6. 生成密码密钥 (必须按 Apple 返回的 protocol 选择 s2k / s2k_fo)
+	passKey, err := deriveSRPPassword(password, saltDec, authInitResp.Iteration, authInitResp.Protocol)
+	if err != nil {
+		return fmt.Errorf("derive password key: %w", err)
+	}
 
 	// 7. 处理挑战
 	if len(bDec) == 0 {
@@ -176,7 +206,7 @@ func (c *Client) finishLogin(state *authState) error {
 	c.log("登录成功,获取到 %d 个 Cookie", len(cookies))
 	if len(cookies) == 0 {
 		// 调试: dump jar 中所有域的 cookie 名单,定位域归属问题
-		for _, d := range []string{"https://idmsa.apple.com", "https://" + c.Host, "https://www." + c.Host, "https://setup." + c.Host} {
+		for _, d := range []string{c.authOrigin(), "https://" + c.Host, "https://www." + c.Host, "https://setup." + c.Host} {
 			if u, err := url.Parse(d); err == nil {
 				var names []string
 				for _, ck := range c.httpc.GetCookies(u) {
@@ -201,7 +231,7 @@ func (c *Client) authStart(state *authState) error {
 	state.frameId = strings.ToLower(uuid.New().String())
 	state.clientId = OAuthClientID
 
-	req, err := http.NewRequest("GET", fmt.Sprintf(authStartFmt, state.frameId, state.clientId, c.oauthRedirectURI()), nil)
+	req, err := http.NewRequest("GET", fmt.Sprintf(c.authBase()+authStartPathFmt, state.frameId, state.clientId, c.oauthRedirectURI()), nil)
 	if err != nil {
 		return err
 	}
@@ -236,7 +266,7 @@ func (c *Client) authStart(state *authState) error {
 // authFederate 提交用户名
 func (c *Client) authFederate(state *authState) error {
 	data := `{"accountName":"` + state.username + `","rememberMe":true}`
-	req, err := http.NewRequest("POST", authFederate, bytes.NewReader([]byte(data)))
+	req, err := http.NewRequest("POST", c.authBase()+authFederatePath, bytes.NewReader([]byte(data)))
 	if err != nil {
 		return err
 	}
@@ -278,7 +308,7 @@ func (c *Client) authInit(state *authState, a string) (*authInitResp, error) {
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", authInit, bytes.NewReader(data))
+	req, err := http.NewRequest("POST", c.authBase()+authInitPath, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +330,9 @@ func (c *Client) authInit(state *authState, a string) (*authInitResp, error) {
 		return nil, err
 	}
 	c.log("authInit 响应: %s", string(body))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("signin/init 失败: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
 
 	var result authInitResp
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -349,7 +382,7 @@ func (c *Client) authComplete(state *authState, m1, m2 string) error {
 		return err
 	}
 
-	req, err := http.NewRequest("POST", authComplete, bytes.NewReader(data))
+	req, err := http.NewRequest("POST", c.authBase()+authCompletePath, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -385,7 +418,7 @@ func (c *Client) authComplete(state *authState, m1, m2 string) error {
 				c.log("  %s: %s", k, maskLong(v))
 			}
 		}
-		if u, err := url.Parse("https://idmsa.apple.com"); err == nil {
+		if u, err := url.Parse(c.authOrigin()); err == nil {
 			var names []string
 			for _, ck := range c.httpc.GetCookies(u) {
 				names = append(names, ck.Name)
@@ -411,8 +444,26 @@ func (c *Client) authComplete(state *authState, m1, m2 string) error {
 	default:
 		// 401 等: 带上 Apple 返回的错误正文 (通常包含具体原因)
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("auth complete 失败: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return formatAuthCompleteError(resp.StatusCode, body)
 	}
+}
+
+func formatAuthCompleteError(status int, body []byte) error {
+	raw := strings.TrimSpace(string(body))
+	var appleErr struct {
+		ServiceErrors []struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"serviceErrors"`
+	}
+	if json.Unmarshal(body, &appleErr) == nil && len(appleErr.ServiceErrors) > 0 {
+		se := appleErr.ServiceErrors[0]
+		if se.Code == "-20283" {
+			return fmt.Errorf("auth complete 失败: HTTP %d: Apple 拒绝了账号或密码（%s: %s）；请确认登录邮箱是 Apple ID 本身，密码是 Apple ID 密码而不是 App 专用密码，并检查账号区域", status, se.Code, se.Message)
+		}
+		return fmt.Errorf("auth complete 失败: HTTP %d: %s（%s）；原始响应: %s", status, strings.TrimSpace(se.Message), se.Code, raw)
+	}
+	return fmt.Errorf("auth complete 失败: HTTP %d: %s", status, raw)
 }
 
 // TrustedPhone 账号的受信任手机号。
@@ -428,7 +479,7 @@ func (c *Client) TrustedPhones() ([]TrustedPhone, error) {
 		return nil, fmt.Errorf("无待验证的登录会话,请重新发起登录")
 	}
 
-	req, err := http.NewRequest("GET", authInfo, nil)
+	req, err := http.NewRequest("GET", c.authBase(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +531,7 @@ func (c *Client) SendSMS(phoneID int) error {
 		"phoneNumber": map[string]int{"id": phoneID},
 		"mode":        "sms",
 	})
-	req, err := http.NewRequest("PUT", authVerifyPhone, bytes.NewReader(body))
+	req, err := http.NewRequest("PUT", c.authBase()+authVerifyPhonePath, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -513,7 +564,7 @@ func (c *Client) CompleteSMS(phoneID int, code string) error {
 		"phoneNumber":  map[string]int{"id": phoneID},
 		"mode":         "sms",
 	})
-	req, err := http.NewRequest("POST", authPhoneCode, bytes.NewReader(body))
+	req, err := http.NewRequest("POST", c.authBase()+authPhoneCodePath, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -551,12 +602,13 @@ func (c *Client) ResendOTP() error {
 		return fmt.Errorf("无待验证的登录会话,请重新发起登录")
 	}
 
+	deviceURL := c.authBase() + authVerifyDevicePath
 	candidates := []struct{ method, url string }{
-		{"GET", authVerifyDevice}, // 国区 HSA2 账号实测可用 (200)
-		{"PUT", authVerifyDevice}, // icloud-photos-sync 的方式 (202)
-		{"POST", authVerifyDevice},
-		{"PUT", authVerifyDevice + "/securitycode"},
-		{"GET", authVerifyDevice + "/securitycode"},
+		{"GET", deviceURL}, // 国区 HSA2 账号实测可用 (200)
+		{"PUT", deviceURL}, // icloud-photos-sync 的方式 (202)
+		{"POST", deviceURL},
+		{"PUT", deviceURL + "/securitycode"},
+		{"GET", deviceURL + "/securitycode"},
 	}
 
 	var lastStatus int
@@ -592,7 +644,7 @@ func (c *Client) submitSecurityCode(state *authState, code string) error {
 	}
 
 	data, _ := json.Marshal(reqBody)
-	req, err := http.NewRequest("POST", fmt.Sprintf(submitSecurity, "trusteddevice"), bytes.NewReader(data))
+	req, err := http.NewRequest("POST", c.authBase()+"/verify/trusteddevice/securitycode", bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -618,7 +670,7 @@ func (c *Client) submitSecurityCode(state *authState, code string) error {
 
 // getTrust 获取 trust token
 func (c *Client) getTrust(state *authState) error {
-	req, err := http.NewRequest("GET", authTrust, nil)
+	req, err := http.NewRequest("GET", c.authBase()+authTrustPath, nil)
 	if err != nil {
 		return err
 	}
@@ -688,8 +740,8 @@ func (c *Client) authenticateWeb(state *authState) error {
 	}
 	state.dsid = result.DsInfo.Dsid
 
-	// 复制 idmsa.apple.com 的 Cookie 到当前账号所属域名
-	u1, _ := url.Parse("https://idmsa.apple.com")
+	// 复制认证域的 Cookie 到当前账号所属域名
+	u1, _ := url.Parse(c.authOrigin())
 	u2, _ := url.Parse("https://" + c.Host)
 	cookies := c.httpc.GetCookies(u1)
 	c.httpc.SetCookies(u2, cookies)
@@ -705,7 +757,7 @@ func (c *Client) authenticateWeb(state *authState) error {
 func (c *Client) extractSessionCookies() map[string]string {
 	cookies := make(map[string]string)
 	domains := []string{
-		"https://idmsa.apple.com",
+		c.authOrigin(),
 		"https://" + c.Host,
 		"https://www." + c.Host,
 		"https://setup." + c.Host,
@@ -751,9 +803,10 @@ func (c *Client) updateAuthHeaders(header http.Header, state *authState) http.He
 	header.Set("X-Apple-OAuth-Require-Grant-Code", "true")
 	header.Set("X-Apple-OAuth-Response-Mode", "web_message")
 	header.Set("X-Apple-OAuth-Response-Type", "code")
-	header.Set("X-Apple-OAuth-State", state.frameId)
+	frameTag := "auth-" + state.frameId
+	header.Set("X-Apple-OAuth-State", frameTag)
 	header.Set("X-Apple-Widget-Key", state.clientId)
-	header.Set("X-Apple-Frame-Id", state.frameId)
+	header.Set("X-Apple-Frame-Id", frameTag)
 	header.Set("X-Apple-Domain-Id", "6")
 	header.Set("X-Apple-Locale", "zh_CN")
 	header.Set("X-Apple-Offer-Security-Upgrade", "1")
@@ -764,8 +817,8 @@ func (c *Client) updateAuthHeaders(header http.Header, state *authState) http.He
 	header.Set("X-Requested-With", "XMLHttpRequest")
 	header.Set("Content-Type", "application/json")
 	header.Set("Accept", "application/json")
-	header.Set("Referer", "https://idmsa.apple.com/")
-	header.Set("Origin", "https://idmsa.apple.com")
+	header.Set("Referer", c.authOrigin()+"/")
+	header.Set("Origin", c.authOrigin())
 	header.Set("User-Agent", webUserAgent)
 
 	return header

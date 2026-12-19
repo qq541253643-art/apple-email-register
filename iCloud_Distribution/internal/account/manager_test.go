@@ -137,3 +137,21 @@ func TestManager_NewLoginClient_NoEmail(t *testing.T) {
 		t.Error("client 不应为 nil")
 	}
 }
+
+func TestManager_NewLoginClient_PrefersRealEmail(t *testing.T) {
+	m, _ := NewManager(t.TempDir())
+	acc, _ := m.AddAccount("测试", "", "", "")
+
+	m.mu.Lock()
+	m.accounts[acc.ID].RealEmail = "appleid@example.com"
+	m.accounts[acc.ID].ICloudEmail = "icloud@example.com"
+	m.mu.Unlock()
+
+	_, email, err := m.NewLoginClient(acc.ID)
+	if err != nil {
+		t.Fatalf("NewLoginClient: %v", err)
+	}
+	if email != "appleid@example.com" {
+		t.Errorf("email = %q, want appleid@example.com", email)
+	}
+}

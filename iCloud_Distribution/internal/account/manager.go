@@ -470,7 +470,7 @@ func (m *Manager) HMEClient(id string, verbose bool) (*hme.Client, error) {
 }
 
 // NewLoginClient 为指定账号创建一个无 Cookie 的 HME 客户端用于密码登录。
-// 返回客户端和登录邮箱 (优先 ICloudEmail,回退 RealEmail)。
+// 返回客户端和登录邮箱 (优先 RealEmail,回退 ICloudEmail)。
 // 登录成功后应调用 UpdateCookies 持久化 Cookie 并刷新账号状态。
 func (m *Manager) NewLoginClient(id string) (*hme.Client, string, error) {
 	m.mu.Lock()
@@ -480,9 +480,9 @@ func (m *Manager) NewLoginClient(id string) (*hme.Client, string, error) {
 		return nil, "", fmt.Errorf("账号不存在: %s", id)
 	}
 
-	email := acc.ICloudEmail
+	email := acc.RealEmail
 	if email == "" {
-		email = acc.RealEmail
+		email = acc.ICloudEmail
 	}
 	if email == "" {
 		return nil, "", fmt.Errorf("账号未设置邮箱地址,请先通过 Cookie 添加账号或设置 iCloud 邮箱")

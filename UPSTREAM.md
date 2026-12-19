@@ -18,5 +18,8 @@
 - `internal/server/batch_job.go`：任务按滚动 30 分钟最多 5 个、北京时间自然日最多 50 个、单账号总数最多 700 个调度；支持目标总数，状态落盘 `data/batch_jobs.json` 并在重启后自动恢复
 - `internal/server/batch_job.go`：识别 Apple 的 `reached the limit` 限流响应，按 2h/4h/8h/12h 冷却重试，不占用每日额度
 - `internal/server/batch_job.go`：保守节奏为 12–25 分钟随机间隔、任意 30 分钟最多 3 个、每成功 4 个休息 40–80 分钟；批量任务单次创建不再内部重试
+- `internal/hme/auth.go`：国区账号改走 `idmsa.apple.com.cn`（含 Origin/Referer/Cookie 域），按 Apple `signin/init` 返回的 `s2k`/`s2k_fo` 协议派生密码密钥，统一 Frame ID 前缀，并细化 `-20283` 错误提示
+- `internal/account/manager.go`：自动授权登录邮箱优先使用 Apple ID（`RealEmail`），再回退 iCloud 邮箱
+- `internal/hme/auth_test.go`：补充认证域、SRP 协议派生、认证头和错误解析测试
 
 上游为 MIT 许可，保留原始版权与许可声明。
