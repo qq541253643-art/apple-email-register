@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -23,6 +25,7 @@ type notifyConfig struct {
 	Enabled       bool   `json:"enabled"`
 	BotToken      string `json:"bot_token"`
 	ChatID        string `json:"chat_id"`
+	FeishuWebhook string `json:"feishu_webhook,omitempty"`
 	Proxy         string `json:"proxy,omitempty"`
 	ProgressEvery int    `json:"progress_every"`
 	NotifyErrors  bool   `json:"notify_errors"`
@@ -58,13 +61,18 @@ func (n *notifier) snapshot() notifyConfig {
 	return n.cfg
 }
 
-func (n *notifier) update(cfg notifyConfig, clearToken bool) error {
+func (n *notifier) update(cfg notifyConfig, clearToken, clearFeishu bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if clearToken {
 		n.cfg.BotToken = ""
 	} else if cfg.BotToken != "" {
 		n.cfg.BotToken = strings.TrimSpace(cfg.BotToken)
+	}
+	if clearFeishu {
+		n.cfg.FeishuWebhook = ""
+	} else if strings.TrimSpace(cfg.FeishuWebhook) != "" {
+		n.cfg.FeishuWebhook = strings.TrimSpace(cfg.FeishuWebhook)
 	}
 	n.cfg.Enabled = cfg.Enabled
 	n.cfg.ChatID = strings.TrimSpace(cfg.ChatID)
@@ -91,29 +99,97 @@ func (n *notifier) send(text string) error {
 	if !cfg.Enabled {
 		return fmt.Errorf("通知未启用")
 	}
-	if cfg.BotToken == "" || cfg.ChatID == "" {
-		return fmt.Errorf("请先填写 Bot Token 和 Chat ID")
+	telegramOK := cfg.BotToken != "" && cfg.ChatID != ""
+	feishuOK := strings.TrimSpace(cfg.FeishuWebhook) != ""
+	if !telegramOK && !feishuOK {
+		return fmt.Errorf("请先配置 Telegram Bot Token/Chat ID 或飞书机器人 Webhook")
 	}
-	client, err := notifyHTTPClient(cfg.Proxy)
+	bodyText := text
+	if len(bodyText) > 3800 {
+		bodyText = bodyText[:3800] + "…"
+	}
+	var errs []error
+	sent := 0
+	if telegramOK {
+		client, err := notifyHTTPClient(cfg.Proxy)
+		if err != nil {
+			errs = append(errs, err)
+			log.Printf("通知发送失败: %v", err)
+		} else {
+			apiURL := "https://api.telegram.org/bot" + cfg.BotToken + "/sendMessage"
+			form := url.Values{}
+			form.Set("chat_id", cfg.ChatID)
+			form.Set("text", bodyText)
+			form.Set("disable_web_page_preview", "true")
+			resp, err := client.PostForm(apiURL, form)
+			if err != nil {
+				err = fmt.Errorf("Telegram 请求失败: %w", err)
+				errs = append(errs, err)
+				log.Printf("通知发送失败: %v", err)
+			} else {
+				_, _ = io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					err = fmt.Errorf("Telegram HTTP %d", resp.StatusCode)
+					errs = append(errs, err)
+					log.Printf("通知发送失败: %v", err)
+				} else {
+					sent++
+				}
+			}
+		}
+	}
+	if feishuOK {
+		if err := sendFeishuText(cfg.FeishuWebhook, bodyText); err != nil {
+			errs = append(errs, err)
+			log.Printf("飞书通知失败: %v", err)
+		} else {
+			sent++
+		}
+	}
+	if sent > 0 {
+		return nil
+	}
+	return errors.Join(errs...)
+}
+
+func sendFeishuText(webhook, text string) error {
+	payload := map[string]any{
+		"msg_type": "text",
+		"content":  map[string]string{"text": text},
+	}
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	if len(text) > 3800 {
-		text = text[:3800] + "…"
-	}
-	apiURL := "https://api.telegram.org/bot" + cfg.BotToken + "/sendMessage"
-	form := url.Values{}
-	form.Set("chat_id", cfg.ChatID)
-	form.Set("text", text)
-	form.Set("disable_web_page_preview", "true")
-	resp, err := client.PostForm(apiURL, form)
+	req, err := http.NewRequest(http.MethodPost, webhook, bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("Telegram 请求失败: %w", err)
+		return fmt.Errorf("飞书 Webhook 无效")
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("飞书请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Telegram HTTP %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("飞书 HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		Code          *int   `json:"code"`
+		StatusCode    *int   `json:"StatusCode"`
+		Msg           string `json:"msg"`
+		StatusMessage string `json:"StatusMessage"`
+	}
+	if err := json.Unmarshal(respBody, &result); err == nil {
+		if result.Code != nil && *result.Code != 0 {
+			return fmt.Errorf("飞书返回错误: %s", result.Msg)
+		}
+		if result.StatusCode != nil && *result.StatusCode != 0 {
+			return fmt.Errorf("飞书返回错误: %s", result.StatusMessage)
+		}
 	}
 	return nil
 }
@@ -175,7 +251,7 @@ func (s *Server) sendNotify(text string, requireErrors bool) {
 	}
 	go func() {
 		if err := s.notify.send(text); err != nil {
-			log.Printf("Telegram 通知失败: %v", err)
+			log.Printf("通知发送失败: %v", err)
 		}
 	}()
 }
@@ -216,25 +292,34 @@ func (s *Server) getNotifySettings(c *gin.Context) {
 			masked = "已配置"
 		}
 	}
+	webhookSet := strings.TrimSpace(cfg.FeishuWebhook) != ""
+	webhookMasked := ""
+	if webhookSet {
+		webhookMasked = "已配置"
+	}
 	ok(c, gin.H{
-		"enabled":          cfg.Enabled,
-		"bot_token_set":    tokenSet,
-		"bot_token_masked": masked,
-		"chat_id":          cfg.ChatID,
-		"proxy":            cfg.Proxy,
-		"progress_every":   cfg.ProgressEvery,
-		"notify_errors":    cfg.NotifyErrors,
+		"enabled":                cfg.Enabled,
+		"bot_token_set":          tokenSet,
+		"bot_token_masked":       masked,
+		"chat_id":                cfg.ChatID,
+		"feishu_webhook_set":     webhookSet,
+		"feishu_webhook_masked":  webhookMasked,
+		"proxy":                  cfg.Proxy,
+		"progress_every":         cfg.ProgressEvery,
+		"notify_errors":          cfg.NotifyErrors,
 	})
 }
 
 type notifyUpdateReq struct {
-	Enabled       bool   `json:"enabled"`
-	BotToken      string `json:"bot_token"`
-	ChatID        string `json:"chat_id"`
-	Proxy         string `json:"proxy"`
-	ProgressEvery int    `json:"progress_every"`
-	NotifyErrors  bool   `json:"notify_errors"`
-	ClearToken    bool   `json:"clear_token"`
+	Enabled            bool   `json:"enabled"`
+	BotToken           string `json:"bot_token"`
+	ChatID             string `json:"chat_id"`
+	FeishuWebhook      string `json:"feishu_webhook"`
+	Proxy              string `json:"proxy"`
+	ProgressEvery      int    `json:"progress_every"`
+	NotifyErrors       bool   `json:"notify_errors"`
+	ClearToken         bool   `json:"clear_token"`
+	ClearFeishuWebhook bool   `json:"clear_feishu_webhook"`
 }
 
 func (s *Server) updateNotifySettings(c *gin.Context) {
@@ -247,11 +332,12 @@ func (s *Server) updateNotifySettings(c *gin.Context) {
 		Enabled:       req.Enabled,
 		BotToken:      req.BotToken,
 		ChatID:        req.ChatID,
+		FeishuWebhook: req.FeishuWebhook,
 		Proxy:         req.Proxy,
 		ProgressEvery: req.ProgressEvery,
 		NotifyErrors:  req.NotifyErrors,
 	}
-	if err := s.notify.update(cfg, req.ClearToken); err != nil {
+	if err := s.notify.update(cfg, req.ClearToken, req.ClearFeishuWebhook); err != nil {
 		fail(c, http.StatusInternalServerError, "保存通知配置失败: "+err.Error())
 		return
 	}

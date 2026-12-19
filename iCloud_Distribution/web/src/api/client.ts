@@ -146,6 +146,8 @@ export interface NotifySettings {
   bot_token_set: boolean
   bot_token_masked?: string
   chat_id: string
+  feishu_webhook_set: boolean
+  feishu_webhook_masked?: string
   proxy: string
   progress_every: number
   notify_errors: boolean
@@ -168,10 +170,12 @@ export const api = {
     enabled: boolean
     bot_token: string
     chat_id: string
+    feishu_webhook: string
     proxy: string
     progress_every: number
     notify_errors: boolean
     clear_token?: boolean
+    clear_feishu_webhook?: boolean
   }) => request('PUT', '/api/settings/notify', req),
   testNotify: () => request('POST', '/api/settings/notify/test'),
 

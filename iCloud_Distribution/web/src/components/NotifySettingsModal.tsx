@@ -11,6 +11,7 @@ interface FormState {
   enabled: boolean
   bot_token: string
   chat_id: string
+  feishu_webhook: string
   proxy: string
   progress_every: number
   notify_errors: boolean
@@ -20,12 +21,13 @@ const initial: FormState = {
   enabled: false,
   bot_token: '',
   chat_id: '',
+  feishu_webhook: '',
   proxy: '',
   progress_every: 10,
   notify_errors: true,
 }
 
-// NotifySettingsModal Telegram 机器人通知配置。
+// NotifySettingsModal：Telegram 与飞书机器人通知配置（可单通道或双发）。
 export default function NotifySettingsModal({ open, onClose }: Props) {
   const [form, setForm] = useState<FormState>(initial)
   const [meta, setMeta] = useState<NotifySettings | null>(null)
@@ -42,6 +44,7 @@ export default function NotifySettingsModal({ open, onClose }: Props) {
           enabled: st.enabled,
           bot_token: '',
           chat_id: st.chat_id,
+          feishu_webhook: '',
           proxy: st.proxy,
           progress_every: st.progress_every,
           notify_errors: st.notify_errors,
@@ -53,15 +56,19 @@ export default function NotifySettingsModal({ open, onClose }: Props) {
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }))
 
-  const save = async (clearToken = false) => {
+  const save = async (opts: { clearToken?: boolean; clearFeishu?: boolean } = {}) => {
     setSaving(true)
     try {
-      await api.updateNotifySettings({ ...form, clear_token: clearToken })
+      await api.updateNotifySettings({
+        ...form,
+        clear_token: !!opts.clearToken,
+        clear_feishu_webhook: !!opts.clearFeishu,
+      })
       message.success('通知配置已保存')
       const st = await api.getNotifySettings()
       setMeta(st)
-      setForm((prev) => ({ ...prev, bot_token: '' }))
-      if (!clearToken) onClose()
+      setForm((prev) => ({ ...prev, bot_token: '', feishu_webhook: '' }))
+      if (!opts.clearToken && !opts.clearFeishu) onClose()
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -74,9 +81,9 @@ export default function NotifySettingsModal({ open, onClose }: Props) {
     try {
       await api.updateNotifySettings({ ...form })
       setMeta(await api.getNotifySettings())
-      setForm((prev) => ({ ...prev, bot_token: '' }))
+      setForm((prev) => ({ ...prev, bot_token: '', feishu_webhook: '' }))
       await api.testNotify()
-      message.success('测试消息已发送，请检查 Telegram')
+      message.success('测试消息已发送，请检查 Telegram / 飞书')
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -86,7 +93,7 @@ export default function NotifySettingsModal({ open, onClose }: Props) {
 
   return (
     <Modal
-      title="Telegram 通知设置"
+      title="通知设置（Telegram + 飞书）"
       open={open}
       onCancel={onClose}
       width={560}
@@ -107,7 +114,7 @@ export default function NotifySettingsModal({ open, onClose }: Props) {
         <Alert
           type="info"
           showIcon
-          message="Telegram 在国内通常需要代理才能访问。可填 HTTP 或 SOCKS5 代理，例如 socks5://user:pass@host:1080。"
+          message="Telegram 在国内通常需要代理才能访问；飞书机器人 Webhook 可直接使用。两个通道可只填一个，也可同时填写实现双发：保留 Telegram 的同时同步发到飞书群。"
         />
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -127,7 +134,7 @@ export default function NotifySettingsModal({ open, onClose }: Props) {
             }
           />
           {meta?.bot_token_set && (
-            <Button size="small" danger type="link" onClick={() => save(true)} style={{ paddingLeft: 0 }}>
+            <Button size="small" danger type="link" onClick={() => save({ clearToken: true })} style={{ paddingLeft: 0 }}>
               清除已保存的 Token
             </Button>
           )}
@@ -142,6 +149,27 @@ export default function NotifySettingsModal({ open, onClose }: Props) {
           />
           <div style={{ color: '#8a91a3', fontSize: 12, marginTop: 4 }}>
             可私聊 @userinfobot 获取自己的 Chat ID；群组需要把机器人拉进群。
+          </div>
+        </div>
+
+        <div>
+          <div style={{ marginBottom: 5 }}>飞书机器人 Webhook URL（可选）</div>
+          <Input.Password
+            value={form.feishu_webhook}
+            onChange={(e) => set('feishu_webhook', e.target.value)}
+            placeholder={
+              meta?.feishu_webhook_set
+                ? '已配置飞书 Webhook，留空不修改'
+                : '在飞书群添加自定义机器人后复制 Webhook 地址'
+            }
+          />
+          {meta?.feishu_webhook_set && (
+            <Button size="small" danger type="link" onClick={() => save({ clearFeishu: true })} style={{ paddingLeft: 0 }}>
+              清除已保存的飞书 Webhook
+            </Button>
+          )}
+          <div style={{ color: '#8a91a3', fontSize: 12, marginTop: 4 }}>
+            飞书群 → 设置 → 群机器人 → 添加机器人 → 自定义机器人，复制 Webhook 地址。
           </div>
         </div>
 
