@@ -3,6 +3,7 @@ import { Button, Input, List, Modal, Popconfirm, Space, Typography, message } fr
 import { CopyOutlined, DeleteOutlined, LinkOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { api } from '../api/client'
+import { copyText } from '../utils/clipboard'
 
 interface ShareItem {
   token: string
@@ -40,10 +41,13 @@ export default function ShareModal({ accountId, open, onClose }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const copy = (token: string) => {
+  const copy = async (token: string) => {
     const url = `${window.location.origin}/share/${token}`
-    navigator.clipboard.writeText(url)
-    message.success('链接已复制')
+    if (await copyText(url)) {
+      message.success('链接已复制')
+    } else {
+      message.error('复制失败，请手动复制输入框中的链接')
+    }
   }
 
   return (

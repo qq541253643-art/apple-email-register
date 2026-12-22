@@ -9,6 +9,7 @@ import AutoLoginModal from '../components/AutoLoginModal'
 import BatchCreateModal from '../components/BatchCreateModal'
 import MailReader from '../components/MailReader'
 import ShareModal from '../components/ShareModal'
+import { copyText } from '../utils/clipboard'
 
 // AccountDetailPage 账号详情: 别名管理 + 收件箱 + 账号设置。
 export default function AccountDetailPage({ onLogout }: { onLogout: () => void }) {
@@ -123,8 +124,11 @@ export default function AccountDetailPage({ onLogout }: { onLogout: () => void }
     try {
       const res = await api.createShare(id, a.email, a.label)
       const url = `${window.location.origin}${res.url}`
-      await navigator.clipboard.writeText(url)
-      message.success(`分享链接已复制: ${url}`)
+      if (await copyText(url)) {
+        message.success(`分享链接已复制: ${url}`)
+      } else {
+        message.warning(`分享链接已创建，但自动复制失败，请手动复制: ${url}`)
+      }
     } catch (e) {
       message.error((e as Error).message)
     }
@@ -329,9 +333,12 @@ export default function AccountDetailPage({ onLogout }: { onLogout: () => void }
                               size="small"
                               type="text"
                               icon={<CopyOutlined />}
-                              onClick={() => {
-                                navigator.clipboard.writeText(v)
-                                message.success('已复制')
+                              onClick={async () => {
+                                if (await copyText(v)) {
+                                  message.success('已复制')
+                                } else {
+                                  message.error('复制失败，请手动选择复制')
+                                }
                               }}
                             />
                           </Tooltip>

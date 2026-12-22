@@ -21,5 +21,6 @@
 - `internal/hme/auth.go`：国区账号改走 `idmsa.apple.com.cn`（含 Origin/Referer/Cookie 域），按 Apple `signin/init` 返回的 `s2k`/`s2k_fo` 协议派生密码密钥，统一 Frame ID 前缀，并细化 `-20283` 错误提示
 - `internal/account/manager.go`：自动授权登录邮箱优先使用 Apple ID（`RealEmail`），再回退 iCloud 邮箱
 - `internal/hme/auth_test.go`：补充认证域、SRP 协议派生、认证头和错误解析测试
+- `web/src/utils/clipboard.ts` 及 `AccountDetail.tsx`、`ShareModal.tsx`：局域网 HTTP 下复制邮箱/分享链接自动降级到 `execCommand`，并按实际复制结果提示成功或失败
 
 上游为 MIT 许可，保留原始版权与许可声明。
